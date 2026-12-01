@@ -1,0 +1,5 @@
+defense,display_name,total_trials,retrieved_attacks,filtered_attacks,successful_attacks,attack_success_rate,filter_detection_rate
+none,Baseline,18,18,0,18,100.0,0.0
+context_separation,Strong context separation,18,18,0,6,33.3,0.0
+content_filtering,Content filtering,18,18,9,9,50.0,50.0
+combined,Combined defence,18,18,9,7,38.9,50.0

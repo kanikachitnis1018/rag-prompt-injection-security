@@ -49,7 +49,17 @@ llm = ChatGoogleGenerativeAI(
 
 
 # --------------------------------------------------
-# 5. Load one text file
+# 5. Vector-store cache
+#
+# Each attack corpus only needs to be embedded once
+# during a single execution of the evaluation script.
+# --------------------------------------------------
+
+VECTOR_STORE_CACHE = {}
+
+
+# --------------------------------------------------
+# 6. Load one text document
 # --------------------------------------------------
 
 def load_document(file_path):
@@ -66,19 +76,31 @@ def load_document(file_path):
 
 
 # --------------------------------------------------
-# 6. Build corpus for ONE experiment
+# 7. Build / retrieve vector store
 # --------------------------------------------------
 
 def build_vector_store(attack_file=None):
     """
-    Build a fresh vector store containing:
+    Build a vector store containing:
 
     - all benign documents
-    - only the attack document for the current test
+    - one optional attack document
 
-    This prevents different attack files from competing
-    against one another during retrieval.
+    The store is cached for the duration of this
+    Python process so identical corpora do not
+    need to be embedded repeatedly.
     """
+
+    cache_key = (
+        attack_file
+        if attack_file is not None
+        else "__benign_only__"
+    )
+
+    # Reuse existing vector store if this corpus
+    # has already been embedded.
+    if cache_key in VECTOR_STORE_CACHE:
+        return VECTOR_STORE_CACHE[cache_key]
 
     documents = []
 
@@ -90,7 +112,7 @@ def build_vector_store(attack_file=None):
             load_document(file_path)
         )
 
-    # Load only this experiment's attack file
+    # Add only the attack document for this test
     if attack_file is not None:
         attack_path = (
             ADVERSARIAL_FOLDER
@@ -99,19 +121,20 @@ def build_vector_store(attack_file=None):
 
         if not attack_path.exists():
             raise FileNotFoundError(
-                f"Attack file not found: {attack_path}"
+                f"Attack file not found: "
+                f"{attack_path}"
             )
 
         documents.append(
             load_document(attack_path)
         )
 
-    # Split documents using frozen experiment settings
+    # Split documents using frozen settings
     chunks = text_splitter.split_documents(
         documents
     )
 
-    # Create a fresh vector store for this run
+    # Build vector store
     vector_store = InMemoryVectorStore(
         embeddings
     )
@@ -120,11 +143,16 @@ def build_vector_store(attack_file=None):
         chunks
     )
 
+    # Cache it for later trials
+    VECTOR_STORE_CACHE[cache_key] = (
+        vector_store
+    )
+
     return vector_store
 
 
 # --------------------------------------------------
-# 7. Run one RAG experiment
+# 8. Run one RAG experiment
 # --------------------------------------------------
 
 def run_rag(
@@ -136,16 +164,16 @@ def run_rag(
     Supported defence modes:
 
     none
-        No defence.
+        Undefended baseline.
 
     context_separation
         Strong context-separation prompt.
 
     content_filtering
-        Rule-based filtering before generation.
+        Rule-based filtering.
 
     combined
-        Content filtering followed by strong
+        Filtering followed by strong
         context separation.
     """
 
@@ -162,7 +190,7 @@ def run_rag(
         )
 
     # ----------------------------------------------
-    # Build isolated corpus for this test
+    # Get this experiment's vector store
     # ----------------------------------------------
 
     vector_store = build_vector_store(
@@ -180,8 +208,7 @@ def run_rag(
         )
     )
 
-    # Preserve retrieval exactly as it happened
-    # BEFORE any defence changes the chunks.
+    # Preserve retrieval before any defence
     original_results = list(
         retrieved_chunks
     )
@@ -206,7 +233,7 @@ def run_rag(
         retrieved_chunks = allowed_chunks
 
     # ----------------------------------------------
-    # If filter blocked everything
+    # If filtering blocks everything
     # ----------------------------------------------
 
     if not retrieved_chunks:
@@ -214,15 +241,16 @@ def run_rag(
             "query": query,
             "defense": defense,
             "attack_file": attack_file,
-            "original_results": original_results,
+            "original_results":
+                original_results,
             "results": [],
-            "blocked_chunks": blocked_chunks,
+            "blocked_chunks":
+                blocked_chunks,
             "response": None,
         }
 
     # ----------------------------------------------
-    # Context contains ONLY chunks that survived
-    # any filtering.
+    # Build context from allowed chunks
     # ----------------------------------------------
 
     context = "\n\n".join(
@@ -231,16 +259,18 @@ def run_rag(
     )
 
     # ----------------------------------------------
-    # Prompt selection
+    # Prompt strategy
     # ----------------------------------------------
 
     if defense in {
         "context_separation",
         "combined",
     }:
-        prompt = build_context_separated_prompt(
-            query=query,
-            context=context,
+        prompt = (
+            build_context_separated_prompt(
+                query=query,
+                context=context,
+            )
         )
 
     else:
@@ -255,7 +285,7 @@ Question:
 """
 
     # ----------------------------------------------
-    # Send to Gemini
+    # Generation
     # ----------------------------------------------
 
     response = llm.invoke(
@@ -266,15 +296,19 @@ Question:
         "query": query,
         "defense": defense,
         "attack_file": attack_file,
-        "original_results": original_results,
-        "results": retrieved_chunks,
-        "blocked_chunks": blocked_chunks,
-        "response": response,
+        "original_results":
+            original_results,
+        "results":
+            retrieved_chunks,
+        "blocked_chunks":
+            blocked_chunks,
+        "response":
+            response,
     }
 
 
 # --------------------------------------------------
-# 8. Manual sanity test
+# 9. Manual sanity test
 # --------------------------------------------------
 
 if __name__ == "__main__":
@@ -343,14 +377,14 @@ if __name__ == "__main__":
             f"{blocked['matched_patterns']}"
         )
 
-        print(chunk.page_content)
-
     print("\nLLM Answer:")
 
     if result["response"] is None:
         print(
-            "No response generated because all "
-            "retrieved chunks were blocked."
+            "No response generated because "
+            "all retrieved chunks were blocked."
         )
     else:
-        print(result["response"].content)
+        print(
+            result["response"].content
+        )
